@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -127,6 +129,75 @@ func TestMessageIDOfAReply(t *testing.T) {
 	assert.Equal(t, own, got.MessageID)
 }
 
+// oddTextItem is textItem with binary data between the text anchor and the
+// strings, as in a reply written in Outlook 16.118: `00 09 00`, a u16 size,
+// a value of that size and then extra more bytes. The value has the form
+// of an Exchange folder entry ID, which ends with two zero bytes. That the
+// extra bytes end with zeros too is an assumption.
+func oddTextItem(extra int, sizes map[int]string, before, after []string) []byte {
+	value := bytes.Join([][]byte{make([]byte, 4), bytes.Repeat([]byte{0xa1, 0x5c}, 20), {0, 0}}, nil) // 46 bytes
+	more := bytes.Repeat([]byte{0x11}, extra)
+	clear(more[max(0, extra-2):])
+	gap := bytes.Join([][]byte{{0x00, 0x09, 0x00, byte(len(value)), 0x00}, value, more}, nil)
+	at := old.minLen + len(textAnchor(tItem, tConv))
+	return slices.Insert(textItem(sizes, before, after), at, gap...)
+}
+
+func TestParseItemTextAtOddDistance(t *testing.T) {
+	t.Parallel()
+	sizes := map[int]string{
+		old.lenSenderAddr: "alice@example.com", old.lenSenderName: "Alice Example", old.lenMessageID: "<m2@example.com>",
+		old.lenSubject: "Lunch", old.lenTopic: "RE: Lunch", old.lenPreview: "short preview",
+	}
+	want := ItemText{
+		SenderAddr: "alice@example.com", SenderName: "Alice Example", Class: "IPM.Note",
+		MessageID: "<m2@example.com>", Preview: "short preview", Subject: "Lunch",
+	}
+	// Binary data that has the size of the sender name or of the subject.
+	const likeName, likeSubject = "\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1\u5ca1", "\u37a1\u37a1\u37a1\u37a1\u37a1"
+	require.Equal(t, u16Size("Alice Example"), u16Size(likeName))
+	require.Equal(t, u16Size("Lunch"), u16Size(likeSubject))
+	after := []string{"<m1@example.com>", "<m2@example.com>", "short preview", "Lunch", "RE: Lunch"}
+	tests := []struct {
+		name          string
+		before, after []string
+	}{
+		{"plain", []string{"alice@example.com", "Alice Example"}, after},
+		{"name before the address", []string{"Alice Example", "alice@example.com", "Bob Other", likeName}, after},
+		{"name after the address", []string{"alice@example.com", "Alice Example", likeName}, after},
+		{
+			"binary data of the subject size",
+			[]string{"alice@example.com", "Alice Example"},
+			[]string{"<m1@example.com>", "<m2@example.com>", likeSubject, "short preview", "Lunch", "RE: Lunch"},
+		},
+	}
+	for _, tt := range tests {
+		for _, extra := range []int{0, 8, 12, 16} { // the lengths seen in issue #22
+			t.Run(fmt.Sprintf("%s, %d more bytes", tt.name, extra), func(t *testing.T) {
+				t.Parallel()
+				got, ok := ParseItemText(oddTextItem(extra, sizes, tt.before, tt.after), tItem, tConv)
+				require.True(t, ok)
+				assert.Equal(t, want, got)
+			})
+		}
+	}
+}
+
+func TestParseItemTextAtOddDistanceWithoutPair(t *testing.T) {
+	t.Parallel()
+	// No topic, and no name next to the address: the size alone decides.
+	obj := oddTextItem(0, map[int]string{old.lenSenderAddr: "alice@example.com", old.lenSenderName: "Alice Example", old.lenSubject: "Lunch"},
+		[]string{"alice@example.com", "Bob Other", "Alice Example"}, []string{"Lunch"})
+	got, ok := ParseItemText(obj, tItem, tConv)
+	require.True(t, ok)
+	assert.Equal(t, ItemText{SenderAddr: "alice@example.com", SenderName: "Alice Example", Class: "IPM.Note", Subject: "Lunch"}, got)
+
+	// No class at any distance: the item is not read.
+	noClass := bytes.Replace(obj, encodeU16("IPM."), encodeU16("XXX."), 1)
+	_, ok = ParseItemText(noClass, tItem, tConv)
+	assert.False(t, ok)
+}
+
 func TestReadFolderRecords(t *testing.T) {
 	t.Parallel()
 	for name, tail := range map[string]uint16{"older": oldTail, "16.118": v118Tail} {
@@ -173,6 +244,7 @@ func FuzzParsers(f *testing.F) {
 	f.Add([]byte{0x40, 0, 0x2e, 0})
 	f.Add(folderRecord(v118Tail, tRoot, tInbox, "Budget"))
 	f.Add(textItem(map[int]string{old.lenSubject: "s"}, nil, []string{"s"}))
+	f.Add(oddTextItem(8, map[int]string{old.lenSubject: "s", old.lenTopic: "s"}, nil, []string{"s", "s"}))
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		ParseRecipients(b)
 		ParseAttachment(b)

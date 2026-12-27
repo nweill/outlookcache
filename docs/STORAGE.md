@@ -103,6 +103,8 @@ Item-form offsets measured on one whole store (3,522 item copies, 3,503 items). 
 
 Folder records have the same structure, but the u16 after `05 00` is `0x0514` instead of `0x04d8`. Messages whose folder has no readable record are counted as `unknown_folder`.
 
+**Strings at an odd distance (issue #22, reported by a user, not checked on our own store).** In replies and forwards written in Outlook 16.118 on the Mac itself, a binary value can sit between the text anchor and the first string: `00 09 00`, a u16 size (`2e 00` = 46) and a value of that size, which looks like an Exchange folder entry ID (the `FEID` structure of MAPI also has 46 bytes; UNVERIFIED). In some items 8, 12 or 16 more bytes follow. The strings then start 51, 59, 63 or 67 bytes after the anchor, so a reader that steps in UTF-16 units from the anchor reads every string one byte off and finds no item class. **Rule:** when no class is found, the run is read again one byte later. That run starts with binary data read as text, which can have the size of a field by chance (2 of the 31 reported messages). So in such a run a sender name next to the sender address, and a subject that is the end of the topic, come before other strings of the same size. Items whose class is found at the even distance are read as before.
+
 The conversation form keeps its account root at +32, and the attachment size in `0x168` objects stays at +670. Marking the probe unread also changed +1797 (`02` to `03`) and +1813 (`01` to `81`); their meaning is unknown.
 
 ## Snapshot method
