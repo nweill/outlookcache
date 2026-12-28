@@ -1,12 +1,14 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +73,17 @@ type FolderReport struct {
 	WithoutName int `json:"without_name"`
 	// UnnamedWithMail counts the folders without a name that hold messages.
 	UnnamedWithMail int `json:"unnamed_with_messages"`
+	// Unnamed groups the folders without a name.
+	Unnamed []UnnamedFolders `json:"unnamed,omitempty"`
+}
+
+// UnnamedFolders counts the folders without a name that have the same role
+// and cause, with or without messages.
+type UnnamedFolders struct {
+	Role         string            `json:"role"` // "none" for a folder without a role
+	Cause        store.NoNameCause `json:"cause"`
+	WithMessages bool              `json:"with_messages"`
+	Count        int               `json:"count"`
 }
 
 // AccountReport counts accounts.
@@ -170,6 +183,7 @@ func (r *Report) count(snap *Snapshot) {
 		}
 	}
 	f := &FolderReport{Total: len(snap.Store.Folders)}
+	unnamed := map[UnnamedFolders]int{} // group with Count 0 -> folders
 	for _, folder := range snap.Store.Folders {
 		if folder.Name != "" {
 			continue
@@ -178,7 +192,21 @@ func (r *Report) count(snap *Snapshot) {
 		if hasMail[folder.ID] {
 			f.UnnamedWithMail++
 		}
+		unnamed[UnnamedFolders{Role: cmp.Or(folder.Role, "none"), Cause: folder.NoName, WithMessages: hasMail[folder.ID]}]++
 	}
+	for group, n := range unnamed {
+		group.Count = n
+		f.Unnamed = append(f.Unnamed, group)
+	}
+	slices.SortFunc(f.Unnamed, func(a, b UnnamedFolders) int {
+		if a.WithMessages != b.WithMessages { // folders with messages first
+			if a.WithMessages {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.Cause, b.Cause))
+	})
 	a := &AccountReport{Total: len(snap.Store.Accounts)}
 	for _, account := range snap.Store.Accounts {
 		if account.Address == "" {

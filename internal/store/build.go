@@ -47,7 +47,13 @@ func byNumber(a, b string) bool {
 // folder -> account map.
 func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]map[string]uint64) map[uint64]uint64 {
 	best := map[uint64]FolderRecord{}
+	// Over all copies of a record, also those that are not used below: any
+	// copy, a copy with a name, a copy with a name that could not be read.
+	seen, named, unread := map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
 	for _, r := range recs {
+		seen[r.ID] = true
+		named[r.ID] = named[r.ID] || r.Name != ""
+		unread[r.ID] = unread[r.ID] || r.unread
 		if !ids.has(r.ID) || !ids.has(r.Parent) {
 			continue
 		}
@@ -71,6 +77,15 @@ func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]
 		if r.Parent != r.Owner {
 			f.ParentID = hexID(r.Parent)
 		}
+		switch {
+		case r.Name != "":
+		case named[id]:
+			f.NoName = NameInOtherCopy
+		case unread[id]:
+			f.NoName = NameNotRead
+		default:
+			f.NoName = NameEmpty
+		}
 		folders[id] = f
 		account[id] = r.Owner
 	}
@@ -78,7 +93,11 @@ func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]
 	for root, roles := range roots {
 		for role, id := range roles {
 			if _, ok := folders[id]; !ok {
-				folders[id] = Folder{ID: hexID(id), AccountID: hexID(root), Role: role}
+				f := Folder{ID: hexID(id), AccountID: hexID(root), Role: role, NoName: NoRecord}
+				if seen[id] {
+					f.NoName = RecordNotUsed
+				}
+				folders[id] = f
 				account[id] = root
 			}
 		}

@@ -32,6 +32,9 @@ func TestDoctorReportsCountsWithoutMailContent(t *testing.T) {
 	assert.Equal(t, 2, r.Messages.Unread)
 	assert.Equal(t, map[string]int{"inline": 1, "efmdata": 1, "none": 2}, r.Messages.BodyKinds)
 	assert.Equal(t, AccountReport{Total: 2, WithoutAddress: 1}, *r.Accounts)
+	assert.Equal(t, FolderReport{
+		Total: 7, WithoutName: 2, Unnamed: []UnnamedFolders{{Role: "deleted", Cause: store.NoRecord, Count: 2}},
+	}, *r.Folders, "the sample has no record for the Deleted folders")
 
 	out, err := json.Marshal(r)
 	require.NoError(t, err)
@@ -101,6 +104,28 @@ func TestFindProblems(t *testing.T) {
 	r = Report{Messages: &MessageReport{Skipped: 9}, Folders: &FolderReport{}, Accounts: &AccountReport{Total: 1}}
 	r.findProblems()
 	assert.Equal(t, []string{"no message could be read", "9 message(s) could not be decoded"}, r.Problems)
+}
+
+func TestDoctorGroupsUnnamedFolders(t *testing.T) {
+	t.Parallel()
+	r := &Report{}
+	r.count(&Snapshot{Store: &store.Store{
+		Folders: []store.Folder{
+			{ID: "1", Name: "Private", Role: "inbox"},
+			{ID: "2", Role: "outbox", NoName: store.NameEmpty},
+			{ID: "3", Role: "inbox", NoName: store.NoRecord},
+			{ID: "4", Role: "outbox", NoName: store.NameEmpty},
+			{ID: "5", Role: "inbox", NoName: store.NameInOtherCopy},
+			{ID: "6", NoName: store.NameNotRead},
+		},
+		Messages: []store.Message{{FolderID: "1"}, {FolderID: "5"}},
+	}})
+	assert.Equal(t, FolderReport{Total: 6, WithoutName: 5, UnnamedWithMail: 1, Unnamed: []UnnamedFolders{
+		{Role: "inbox", Cause: store.NameInOtherCopy, WithMessages: true, Count: 1},
+		{Role: "inbox", Cause: store.NoRecord, Count: 1},
+		{Role: "none", Cause: store.NameNotRead, Count: 1},
+		{Role: "outbox", Cause: store.NameEmpty, Count: 2},
+	}}, *r.Folders)
 }
 
 func TestDoctorFindsWrongMessageIDs(t *testing.T) {
