@@ -3,6 +3,7 @@ package body
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -47,9 +48,24 @@ var (
 	quoteClasses = map[string]bool{"gmail_quote": true, "gmail_quote_container": true, "moz-cite-prefix": true, "outlookmessageheader": true}
 	quoteBorder  = regexp.MustCompile(`border-top:\s*solid\s+#(e1e1e1|b5c4df)`)
 	originalMsg  = regexp.MustCompile(`(?i)-{3,}\s*original message\s*-{3,}`)
-	// hidden lists inline styles that hide an element. Best effort: CSS in
-	// <style> blocks and other tricks are not evaluated.
-	hidden     = []struct{ property, value string }{{"display:", "none"}, {"mso-hide:", "all"}, {"visibility:", "hidden"}}
+	// hidden lists the inline values that hide an element and recognized
+	// explicit overrides. Best effort: CSS rules in <style> blocks, variables,
+	// inherited values and unsupported declarations are not evaluated.
+	hidden = [...]struct {
+		property, value string
+		visible         []string
+	}{
+		{"display", "none", []string{
+			"block", "inline", "inline-block", "run-in", "flow-root", "list-item", "contents",
+			"flex", "inline-flex", "grid", "inline-grid", "table", "inline-table",
+			"table-row", "table-cell", "table-row-group", "table-header-group", "table-footer-group",
+			"table-column", "table-column-group", "table-caption", "ruby", "initial", "unset",
+			"block flow", "inline flow", "block flow-root", "inline flow-root",
+			"block flex", "inline flex", "block grid", "inline grid",
+		}},
+		{"mso-hide", "all", []string{"none"}},
+		{"visibility", "hidden", []string{"visible", "initial"}},
+	}
 	spaceRun   = regexp.MustCompile(`[ \t\r\n\f\v\x{00a0}\x{200b}]+`)
 	blankLines = regexp.MustCompile(`\n{3,}`)
 	// separatorLine is a line of underscores or dashes that clients put
@@ -225,24 +241,102 @@ func quoteStart(n *html.Node) string {
 	return ""
 }
 
-// hiddenStyle reports an inline style that hides an element. It compares
-// strings, because almost every element has a style and a regular expression
-// took a third of the time of a body search.
+// hiddenStyle reports an inline style that hides an element. Match whole
+// declarations, allowing whitespace around the colon, and retain the last
+// recognized value at the winning priority for each property. Avoid regexes
+// on this hot path.
 func hiddenStyle(style string) bool {
 	style = strings.ToLower(style)
-	for _, h := range hidden {
-		for rest := style; ; {
-			_, after, ok := strings.Cut(rest, h.property)
-			if !ok {
-				break
+	if !strings.Contains(style, "display") && !strings.Contains(style, "mso-hide") && !strings.Contains(style, "visibility") {
+		return false
+	}
+	var states [len(hidden)]struct{ hidden, important bool }
+	for style != "" {
+		var decl string
+		decl, style = nextDeclaration(style)
+		property, value, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		property, value = strings.TrimSpace(property), strings.TrimSpace(value)
+		important := false
+		if i := strings.LastIndexByte(value, '!'); i >= 0 && strings.TrimSpace(value[i+1:]) == "important" {
+			value, important = strings.TrimSpace(value[:i]), true
+		}
+		for i, rule := range hidden {
+			if property != rule.property || states[i].important && !important {
+				continue
 			}
-			if strings.HasPrefix(strings.TrimLeft(after, " \t\r\n\f"), h.value) {
-				return true
+			switch {
+			case value == rule.value:
+				states[i].hidden, states[i].important = true, important
+			case slices.Contains(rule.visible, value):
+				states[i].hidden, states[i].important = false, important
 			}
-			rest = after
+			break
+		}
+	}
+	for _, state := range states {
+		if state.hidden {
+			return true
 		}
 	}
 	return false
+}
+
+// nextDeclaration splits the declaration list at a top-level semicolon.
+// Quoted values, functions, and comments can themselves contain semicolons;
+// those must not turn text inside a value into a new declaration.
+func nextDeclaration(style string) (decl, rest string) {
+	var out strings.Builder
+	start, depth := 0, 0
+	var quote byte
+	finish := func(end int) string {
+		if start == 0 {
+			return style[:end]
+		}
+		out.WriteString(style[start:end])
+		return out.String()
+	}
+	for i := 0; i < len(style); i++ {
+		c := style[i]
+		if c == '\\' && i+1 < len(style) {
+			i++ // escaped character
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '/':
+			if i+1 < len(style) && style[i+1] == '*' {
+				end := strings.Index(style[i+2:], "*/")
+				if end < 0 {
+					return finish(i), ""
+				}
+				out.WriteString(style[start:i])
+				out.WriteByte(' ')
+				i += end + 3
+				start = i + 1
+			}
+		case ';':
+			if depth == 0 {
+				return finish(i), style[i+1:]
+			}
+		}
+	}
+	return finish(len(style)), ""
 }
 
 func attr(n *html.Node, key string) string {

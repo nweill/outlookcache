@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -136,6 +137,23 @@ func TestReadCommand(t *testing.T) {
 
 	_, _, err = runCLI(t, "read", "18800001", "--account", "bob@example.com", "--store", store)
 	require.NoError(t, err, "the message belongs to this account")
+}
+
+func TestReadCommandHiddenStyle(t *testing.T) {
+	t.Parallel()
+	storePath := sampleStore(t)
+	// Replace the sample's external body with synthetic HTML. No real mail
+	// is accessed. The hidden quote marker must not truncate the visible reply.
+	bodyPath := filepath.Join(filepath.Dir(storePath), "Files", "S0", hxtest.SampleDir, "EFMData", hxtest.SampleEFMFile)
+	doc := `<html><body><p>New answer</p><div style="display : none"><div id="appendonsend"></div></div><p style="display:none;display:block">More answer</p></body></html>`
+	require.NoError(t, os.WriteFile(bodyPath, []byte(doc), 0o600))
+
+	stdout, _, err := runCLI(t, "read", "18800002", "--store", storePath)
+	require.NoError(t, err)
+	var m service.MessageDetail
+	require.NoError(t, json.Unmarshal([]byte(stdout), &m))
+	assert.Equal(t, "New answer\n\nMore answer", m.Body.Text)
+	assert.False(t, m.Body.QuoteRemoved)
 }
 
 func TestErrors(t *testing.T) {

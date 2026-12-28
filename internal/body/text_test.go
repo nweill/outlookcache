@@ -37,6 +37,33 @@ func TestToText(t *testing.T) {
 	}
 }
 
+func TestToTextInlineStyleDeclarations(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, html, want string }{
+		{"space around colon", `<span style="display : none">preheader</span><p>Visible</p>`, "Visible"},
+		{"hidden quote marker", `<p>New answer</p><div style="display : none"><div id="appendonsend"></div></div><p>Must keep this answer</p>`, "New answer\n\nMust keep this answer"},
+		{"custom property", `<p style="--display:none;display:block">Visible</p><p>After</p>`, "Visible\n\nAfter"},
+		{"visible override", `<p style="display:none;display:block">Visible</p>`, "Visible"},
+		{"hidden override", `<p style="display:block; display : NONE">hidden</p><p>Visible</p>`, "Visible"},
+		{"important hidden", `<p style="display:none ! important;display:block">hidden</p><p>Visible</p>`, "Visible"},
+		{"important visible", `<p style="display:block !important;display:none">Visible</p>`, "Visible"},
+		{"last important wins", `<p style="display:none!important;display:block!important">Visible</p>`, "Visible"},
+		{"different property", `<p style="visibility : hidden;display:block">hidden</p><p>Visible</p>`, "Visible"},
+		{"outlook style", `<p style="mso-hide : all">hidden</p><p>Visible</p>`, "Visible"},
+		{"quoted value", `<p style="--note:'x;display:none;y'">Visible</p>`, "Visible"},
+		{"function value", `<p style="--note:fn(x;display:none;y)">Visible</p>`, "Visible"},
+		{"comment", `<p style="/* x;display:none;y */ display:block">Visible</p>`, "Visible"},
+		{"comment before declaration", `<p style="/* comment */ display : none">hidden</p><p>Visible</p>`, "Visible"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := ToText([]byte(tt.html), true)
+			assert.Equal(t, Text{Text: tt.want}, got)
+		})
+	}
+}
+
 func TestToTextCutsQuotes(t *testing.T) {
 	t.Parallel()
 	const reply = "<p>New answer</p>"
