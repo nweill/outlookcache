@@ -210,6 +210,9 @@ func TestLoadTellsWhyAFolderHasNoName(t *testing.T) {
 	empty := bytes.Join([][]byte{named[:at], make([]byte, 12)}, nil)
 	noSeparators := bytes.Clone(named)
 	copy(noSeparators[at+4:], []byte{0x02, 0x02, 0x02, 0x02})
+	unknownParent := folderRecord(v118Tail, unknownID, tInbox, "Inbox")
+	unreadUnknownParent := bytes.Clone(unknownParent)
+	copy(unreadUnknownParent[at+4:], []byte{0x02, 0x02, 0x02, 0x02})
 	otherOwner := bytes.Clone(named)
 	copy(otherOwner[bytes.Index(named, u64(tRoot)):], u64(tSent))
 
@@ -222,10 +225,12 @@ func TestLoadTellsWhyAFolderHasNoName(t *testing.T) {
 		"named":                     {[][]byte{named}, []bool{true}, "Inbox", ""},
 		"named copy is chosen":      {[][]byte{named, empty}, []bool{true, false}, "Inbox", ""},
 		"no record":                 {[][]byte{nil}, []bool{true}, "", NoRecord},
-		"unknown parent":            {[][]byte{folderRecord(v118Tail, unknownID, tInbox, "Inbox")}, []bool{true}, "", RecordNotUsed},
+		"unknown parent":            {[][]byte{unknownParent}, []bool{true}, "", RecordNotUsed},
 		"owner is not an account":   {[][]byte{otherOwner}, []bool{true}, "", RecordNotUsed},
 		"other copy, indexed empty": {[][]byte{named, empty}, []bool{false, true}, "", NameInOtherCopy},
 		"other copy, later empty":   {[][]byte{named, empty}, []bool{false, false}, "", NameInOtherCopy},
+		"name in an unused copy":    {[][]byte{unknownParent, empty}, []bool{true, true}, "", NameInOtherCopy},
+		"unknown form, unused copy": {[][]byte{unreadUnknownParent, empty}, []bool{true, true}, "", NameNotRead},
 		"name in an unknown form":   {[][]byte{noSeparators}, []bool{true}, "", NameNotRead},
 		"unknown form in one copy":  {[][]byte{noSeparators, empty}, []bool{false, true}, "", NameNotRead},
 		"empty":                     {[][]byte{empty, empty}, []bool{true, true}, "", NameEmpty},
