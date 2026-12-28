@@ -202,6 +202,52 @@ func TestLoadCountsMessagesInUnknownFolders(t *testing.T) {
 	assert.Zero(t, s.Stats.SkippedRecords)
 }
 
+func TestLoadTellsWhyAFolderHasNoName(t *testing.T) {
+	t.Parallel()
+	const unknownID = 0x18999999
+	named := folderRecord(v118Tail, tRoot, tInbox, "Inbox")
+	at := bytes.Index(named, []byte{0x0e, 0x7c}) // start of the sort key
+	empty := bytes.Join([][]byte{named[:at], make([]byte, 12)}, nil)
+	noSeparators := bytes.Clone(named)
+	copy(noSeparators[at+4:], []byte{0x02, 0x02, 0x02, 0x02})
+	otherOwner := bytes.Clone(named)
+	copy(otherOwner[bytes.Index(named, u64(tRoot)):], u64(tSent))
+
+	for name, c := range map[string]struct {
+		records [][]byte // one block each
+		direct  []bool
+		name    string
+		cause   NoNameCause
+	}{
+		"named":                     {[][]byte{named}, []bool{true}, "Inbox", ""},
+		"named copy is chosen":      {[][]byte{named, empty}, []bool{true, false}, "Inbox", ""},
+		"no record":                 {[][]byte{nil}, []bool{true}, "", NoRecord},
+		"unknown parent":            {[][]byte{folderRecord(v118Tail, unknownID, tInbox, "Inbox")}, []bool{true}, "", RecordNotUsed},
+		"owner is not an account":   {[][]byte{otherOwner}, []bool{true}, "", RecordNotUsed},
+		"other copy, indexed empty": {[][]byte{named, empty}, []bool{false, true}, "", NameInOtherCopy},
+		"other copy, later empty":   {[][]byte{named, empty}, []bool{false, false}, "", NameInOtherCopy},
+		"name in an unknown form":   {[][]byte{noSeparators}, []bool{true}, "", NameNotRead},
+		"unknown form in one copy":  {[][]byte{noSeparators, empty}, []bool{false, true}, "", NameNotRead},
+		"empty":                     {[][]byte{empty, empty}, []bool{true, true}, "", NameEmpty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			head := make([]byte, 2048)
+			copy(head[861:], slotRef(tInbox, tRoot))
+			blocks := make([][]byte, 0, len(c.records))
+			for _, r := range c.records {
+				blocks = append(blocks, hxtest.Block(8, tRoot, bytes.Join([][]byte{
+					head, r, make([]byte, 32), framing(tRoot, 0x02e0, 40, nil), framing(tInbox, 0x1e3, 40, nil),
+				}, nil)))
+			}
+			s, err := Load(hxtest.FileWithIndex(blocks, c.direct), "t.hxd")
+			require.NoError(t, err)
+			require.Len(t, s.Folders, 1)
+			assert.Equal(t, Folder{ID: "18750010", AccountID: "18750001", Name: c.name, Role: "inbox", NoName: c.cause}, s.Folders[0])
+		})
+	}
+}
+
 // blockAt returns the file offset of the n-th valid block.
 func blockAt(t *testing.T, data []byte, n int) int64 {
 	t.Helper()

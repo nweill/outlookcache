@@ -20,6 +20,7 @@ const maxFolderRecord = 4096
 type FolderRecord struct {
 	ID, Parent, Owner uint64
 	Name              string // empty for folders that Outlook stores without a name
+	unread            bool   // data that is not a name in a known form is stored in its place
 	direct            bool
 }
 
@@ -47,7 +48,9 @@ func ReadFolderRecords(p []byte) []FolderRecord {
 			}
 			off += k + len(recHead)
 			if r.Parent = binary.LittleEndian.Uint64(p[off:]); r.Parent != 0 && r.Parent != r.ID {
-				r.Name = nameAfterSortKey(p[off+8 : end])
+				rest := p[off+8 : end]
+				r.Name = nameAfterSortKey(rest)
+				r.unread = r.Name == "" && len(rest) > 0 && rest[0] != 0
 				out = append(out, r)
 				break
 			}

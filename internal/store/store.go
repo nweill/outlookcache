@@ -33,7 +33,31 @@ type Folder struct {
 	AccountID string `json:"account_id"`
 	Name      string `json:"name"`
 	Role      string `json:"role,omitempty"`
+	// NoName tells why Name is empty (for Doctor); "" for a folder with a
+	// name.
+	NoName NoNameCause `json:"-"`
 }
+
+// NoNameCause is a fixed word for the reason why a folder has no name.
+type NoNameCause string
+
+// Reasons why a folder has no name.
+const (
+	// NoRecord: no readable folder record; the folder is known only from a
+	// role slot of its account.
+	NoRecord NoNameCause = "no_record"
+	// RecordNotUsed: there is a folder record, but its parent is not a known
+	// object or its owner is not a mail account.
+	RecordNotUsed NoNameCause = "record_not_used"
+	// NameInOtherCopy: the chosen copy of the record has no name, but
+	// another copy has one.
+	NameInOtherCopy NoNameCause = "name_in_other_copy"
+	// NameNotRead: a copy of the record holds data in the place of the name
+	// that could not be read as a name, and no copy has a name.
+	NameNotRead NoNameCause = "name_not_read"
+	// NameEmpty: every copy of the record is stored without a name.
+	NameEmpty NoNameCause = "name_empty"
+)
 
 // Message is one message item with its current copy.
 type Message struct {

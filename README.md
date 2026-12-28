@@ -54,7 +54,17 @@ outlookcache doctor                           # a report for bug reports, withou
 
 `messages` and `search` print messages without bodies. Use the `id` of a row with `read`, and its `conversation_id` with `thread`. By default `read` and `thread` cut off quoted and forwarded text, so each message shows only its new text; `--quoted` keeps it.
 
-`doctor` checks how well this version reads your store. Its report holds only counts and version numbers. It has no mail content, names, addresses, IDs or paths.
+`doctor` checks how well this version reads your store. Its report holds only counts, version numbers and fixed words. It has no mail content, names, addresses, IDs or paths.
+
+When folders have no name, `folders.unnamed` in the report groups them by role and cause. An outbox without a name is normal. The causes are:
+
+| Cause | Meaning |
+|---|---|
+| `no_record` | No readable record of the folder was found. The folder is known only from its role in the account. |
+| `record_not_used` | A record was found, but its parent is unknown or its owner is not a mail account. |
+| `name_in_other_copy` | The chosen copy of the record has no name, but another copy has one. |
+| `name_not_read` | There is data in the place of the name, but it could not be read. |
+| `name_empty` | Outlook stores the folder without a name. |
 
 These commands print JSON to stdout and a summary to stderr, for example `# 12 result(s), 3 record(s) skipped, 0 damaged section(s), 123 undecoded block(s), 2 unconfirmed`. The values are explained in [Honest output](#honest-output).
 
