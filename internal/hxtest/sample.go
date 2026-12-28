@@ -66,6 +66,7 @@ type layout struct {
 	// Length table of the item strings.
 	lenMessageID, lenReplyTo, lenSubject, lenPreview, lenSenderName, lenSenderAddr int
 	folderTail                                                                     uint16 // in a folder record
+	replyValue                                                                     bool   // a reply holds a binary value before its strings
 }
 
 var (
@@ -79,7 +80,7 @@ var (
 		itemLen: 1840, stamp: 400, conv: 476, received: 576, sent: 1016, folder: 1196, importance: 1496,
 		attach: 1799, status: 1803, attachBit: 0x80, readBit: 0x08,
 		lenMessageID: 1520, lenReplyTo: 1504, lenSubject: 1552, lenPreview: 1596, lenSenderName: 1680, lenSenderAddr: 1688,
-		folderTail: 0x0514,
+		folderTail: 0x0514, replyValue: true,
 	}
 )
 
@@ -188,6 +189,10 @@ func (it sampleItem) payload(l layout) []byte {
 		answered := messageID(it.replyTo)
 		size(l.lenReplyTo, answered)
 		texts = append(texts, answered)
+		if l.replyValue { // the strings then start at an odd distance
+			value := bytes.Join([][]byte{make([]byte, 4), bytes.Repeat([]byte{0xa1, 0x5c}, 20), {0, 0}}, nil)
+			run = bytes.Join([][]byte{run, {0x00, 0x09, 0x00, byte(len(value)), 0x00}, value}, nil)
+		}
 	}
 	for _, s := range append(texts, msgID, it.preview, it.subject, it.subject) {
 		run = append(run, u16z(s)...)

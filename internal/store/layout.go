@@ -100,7 +100,7 @@ func layoutOf(obj []byte, id uint64) int {
 	}
 	for _, k := range found {
 		l := &layouts[k]
-		run, classAt := textRun(obj, id, binary.LittleEndian.Uint64(obj[l.conv:]))
+		run, classAt, _ := textRun(obj, id, binary.LittleEndian.Uint64(obj[l.conv:]))
 		if classAt >= 0 && int(binary.LittleEndian.Uint16(obj[l.lenClass:])) == u16Size(run[classAt]) {
 			return k
 		}
@@ -111,13 +111,32 @@ func layoutOf(obj []byte, id uint64) int {
 // textRun returns the strings after the text anchor of an item and the
 // index of the item class in them: the first string that starts with
 // "IPM." or "REPORT.", or -1. run is nil when the anchor is not found.
-func textRun(obj []byte, id, conv uint64) (run []string, classAt int) {
+//
+// A reply or forward written in Outlook 16.118 can hold a binary value
+// between the anchor and the strings, so that they start at an odd distance
+// from the anchor (docs/STORAGE.md). When no class is found, the run is
+// read again one byte later. odd reports that the class was found there;
+// the run then starts with binary data read as text.
+func textRun(obj []byte, id, conv uint64) (run []string, classAt int, odd bool) {
 	anchor := textAnchor(id, conv)
 	p := bytes.Index(obj, anchor)
 	if p < 0 {
-		return nil, -1
+		return nil, -1, false
 	}
-	for p += len(anchor); len(run) < 32; {
+	p += len(anchor)
+	run, classAt = textRunAt(obj, p)
+	if classAt < 0 {
+		if r, k := textRunAt(obj, p+1); k >= 0 {
+			return r, k, true
+		}
+	}
+	return run, classAt, false
+}
+
+// textRunAt returns the strings from offset p on and the index of the item
+// class in them, or -1.
+func textRunAt(obj []byte, p int) (run []string, classAt int) {
+	for len(run) < 32 {
 		s, next, ok := utf16At(obj, p, 32768)
 		if !ok {
 			break
@@ -227,7 +246,9 @@ type ItemText struct {
 // (sender before the class; preview after it; subject and topic after it
 // first, then before it), and the Message-ID is the last fitting one of the
 // IDs after the class. Without a subject, the topic is
-// used.
+// used. A run that holds binary data (see textRun) has two more rules: a
+// sender name next to the sender address and a subject that ends the topic
+// come before other strings of the same size.
 func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
 	k := layoutOf(obj, id)
 	if k < 0 || binary.LittleEndian.Uint64(obj[layouts[k].conv:]) != conv {
@@ -243,37 +264,51 @@ func IsMessageID(s string) bool {
 
 func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) {
 	var t ItemText
-	run, classAt := textRun(obj, id, conv)
+	run, classAt, odd := textRun(obj, id, conv)
 	if classAt < 0 {
 		return t, false
 	}
 	t.Class = run[classAt]
 	u16 := func(off int) int { return int(binary.LittleEndian.Uint16(obj[off:])) }
 	used := map[int]bool{classAt: true}
-	find := func(from, to, length int, accept func(string) bool) string {
-		if length <= 2 {
-			return ""
-		}
+	fits := func(k, length int) bool {
+		return length > 2 && k >= 0 && k < len(run) && !used[k] && u16Size(run[k]) == length
+	}
+	find := func(from, to, length int, accept func(k int) bool) string {
 		step := 1
 		if from > to {
 			step = -1
 		}
 		for k := from; k != to; k += step {
-			if k >= 0 && k < len(run) && !used[k] && u16Size(run[k]) == length && (accept == nil || accept(run[k])) {
+			if fits(k, length) && (accept == nil || accept(k)) {
 				used[k] = true
 				return run[k]
 			}
 		}
 		return ""
 	}
-	either := func(length int) string {
-		if s := find(classAt+1, len(run), length, nil); s != "" {
+	either := func(length int, accept func(k int) bool) string {
+		if s := find(classAt+1, len(run), length, accept); s != "" {
 			return s
 		}
-		return find(classAt-1, -1, length, nil)
+		return find(classAt-1, -1, length, accept)
 	}
-	t.SenderAddr = find(classAt-1, -1, u16(l.lenSenderAddr), func(s string) bool { return strings.Contains(s, "@") })
-	t.SenderName = find(classAt-1, -1, u16(l.lenSenderName), nil)
+	addrAt := -1
+	t.SenderAddr = find(classAt-1, -1, u16(l.lenSenderAddr), func(k int) bool {
+		if !strings.Contains(run[k], "@") {
+			return false
+		}
+		addrAt = k
+		return true
+	})
+	// Binary data in the run can have the size of a field by chance, so
+	// there the place of the sender name is checked first.
+	if odd && addrAt >= 0 {
+		t.SenderName = find(classAt-1, -1, u16(l.lenSenderName), func(k int) bool { return k == addrAt-1 || k == addrAt+1 })
+	}
+	if t.SenderName == "" {
+		t.SenderName = find(classAt-1, -1, u16(l.lenSenderName), nil)
+	}
 	// A reply holds the ID of the message it answers right before its own
 	// ID, often with the same size, so the last ID in a row that fits wins.
 	// The others are marked as used, so that no other field takes them.
@@ -289,8 +324,20 @@ func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) 
 	// to +4 against +3 and later on the whole store), so it is taken first;
 	// when both have the same size the earlier string is the preview.
 	t.Preview = find(classAt+1, len(run), u16(l.lenPreview), nil)
-	t.Subject = either(u16(l.lenSubject))
-	if topic := either(u16(l.lenTopic)); t.Subject == "" {
+	if odd { // the same check for the subject: the topic ends with it
+		t.Subject = either(u16(l.lenSubject), func(k int) bool {
+			for i := range run {
+				if i != k && fits(i, u16(l.lenTopic)) && strings.HasSuffix(run[i], run[k]) {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	if t.Subject == "" {
+		t.Subject = either(u16(l.lenSubject), nil)
+	}
+	if topic := either(u16(l.lenTopic), nil); t.Subject == "" {
 		t.Subject = topic
 	}
 	return t, true
