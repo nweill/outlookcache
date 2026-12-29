@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,6 +65,7 @@ var (
 	efmPathRe = regexp.MustCompile(`/Files/S0/([0-9]{1,9})/EFMData/([0-9]{1,12}\.dat)$`)
 	noteClass = encodeU16("IPM.Note\x00")
 	htmlEnd   = []byte("</html>")
+	htmlMarks = [][]byte{[]byte("<html"), htmlEnd, encodeU16("<html"), encodeU16("</html>")}
 )
 
 // ParseBody reads the body record from the decoded payload of an item's
@@ -120,12 +122,23 @@ func headOf(payload []byte) []byte {
 // NoClassBodies counts the bodies with the cause BodyNoClass whose blocks
 // hold the same things.
 type NoClassBodies struct {
-	// EarlyClass: there is an item class, but before bodyClassFrom.
+	// EarlyClass: a block of the message has an item class, but only before
+	// bodyClassFrom.
 	EarlyClass bool `json:"early_class"`
-	HTML       bool `json:"html"` // the end of an HTML document is somewhere in the block
-	File       bool `json:"file"` // the path of a body file is somewhere in the block
-	Messages   int  `json:"messages"`
-	// The smallest and largest size of the head of the block.
+	// HTML: the start or end of an HTML document is somewhere in a block of
+	// the message. A subject or preview with such a tag matches too.
+	HTML     bool `json:"html"`
+	File     bool `json:"file"` // the path of a body file is somewhere in a block of the message
+	Messages int  `json:"messages"`
+	// BlocksMax is the largest number of readable blocks of one message.
+	// All of them are searched.
+	BlocksMax int `json:"blocks_max"`
+	// OtherBlocks counts the messages with another block that has an item
+	// class but no body that could be read, by what its body record says:
+	// BodyNone or a BodyCause.
+	OtherBlocks map[string]int `json:"other_blocks,omitempty"`
+	// The smallest and largest size of the head of the block of the current
+	// copy.
 	HeadMin int `json:"head_min"`
 	HeadMax int `json:"head_max"`
 	// The smallest and largest offset of the early class.
@@ -138,13 +151,69 @@ type NoClassBodies struct {
 func describeNoClass(payload []byte) NoClassBodies {
 	hd := headOf(payload)
 	d := NoClassBodies{
-		HTML: bytes.Contains(asciiLower(payload), htmlEnd), File: bytes.Contains(payload, encodeU16("/EFMData/")),
-		Messages: 1, HeadMin: len(hd), HeadMax: len(hd),
+		HTML: hasHTMLMark(payload), File: bytes.Contains(payload, encodeU16("/EFMData/")),
+		Messages: 1, BlocksMax: 1, HeadMin: len(hd), HeadMax: len(hd),
 	}
 	if at := firstClass(hd); at >= 0 {
 		d.EarlyClass, d.ClassMin, d.ClassMax = true, at, at
 	}
 	return d
+}
+
+// hasHTMLMark reports whether b holds the start or the end of an HTML
+// document as UTF-8 or UTF-16.
+func hasHTMLMark(b []byte) bool {
+	lower := asciiLower(b)
+	return slices.ContainsFunc(htmlMarks, func(mark []byte) bool { return bytes.Contains(lower, mark) })
+}
+
+// otherBody looks for the body of item id in the other blocks with its key,
+// when the block of the current copy has no item class: first the blocks in
+// a direct index slot, then the others, the last one in file order first.
+// It returns the first body it can read and its block. ok is false when
+// there is none; d then also tells what the other blocks hold. A record that
+// says that no body is stored does not count as a body: it can be older than
+// the body.
+func otherBody(data []byte, blocks []objVersion, current int64, d *NoClassBodies) (ref BodyRef, block int64, ok bool, err error) {
+	order := slices.Clone(blocks)
+	slices.SortStableFunc(order, func(a, b objVersion) int {
+		if a.direct != b.direct {
+			if a.direct {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.block, a.block)
+	})
+	says := map[string]int{}
+	for _, v := range order {
+		if v.block == current {
+			continue
+		}
+		b, err := hxstore.DecodeAt(data, v.block)
+		if err != nil {
+			return BodyRef{}, 0, false, err
+		}
+		ref := ParseBody(b.Payload)
+		if ref.Kind == BodyInline || ref.Kind == BodyExternal {
+			return ref, v.block, true, nil
+		}
+		o := describeNoClass(b.Payload)
+		d.HTML, d.File = d.HTML || o.HTML, d.File || o.File
+		switch {
+		case ref.Cause != BodyNoClass:
+			says[cmp.Or(string(ref.Cause), ref.Kind)] = 1
+		case o.EarlyClass && !d.EarlyClass:
+			d.EarlyClass, d.ClassMin, d.ClassMax = true, o.ClassMin, o.ClassMax
+		case o.EarlyClass:
+			d.ClassMin, d.ClassMax = min(d.ClassMin, o.ClassMin), max(d.ClassMax, o.ClassMax)
+		}
+	}
+	if len(says) > 0 {
+		d.OtherBlocks = says
+	}
+	d.BlocksMax = len(order)
+	return BodyRef{}, 0, false, nil
 }
 
 // groupNoClass adds up the descriptions that differ only in the numbers.
@@ -155,11 +224,19 @@ func groupNoClass(ds []NoClassBodies) []NoClassBodies {
 			return g.EarlyClass == d.EarlyClass && g.HTML == d.HTML && g.File == d.File
 		})
 		if i < 0 {
+			d.OtherBlocks = maps.Clone(d.OtherBlocks)
 			out = append(out, d)
 			continue
 		}
 		g := &out[i]
+		for says, n := range d.OtherBlocks {
+			if g.OtherBlocks == nil {
+				g.OtherBlocks = map[string]int{}
+			}
+			g.OtherBlocks[says] += n
+		}
 		g.Messages += d.Messages
+		g.BlocksMax = max(g.BlocksMax, d.BlocksMax)
 		g.HeadMin, g.HeadMax = min(g.HeadMin, d.HeadMin), max(g.HeadMax, d.HeadMax)
 		g.ClassMin, g.ClassMax = min(g.ClassMin, d.ClassMin), max(g.ClassMax, d.ClassMax)
 	}
@@ -346,8 +423,8 @@ func asciiLower(b []byte) []byte {
 	return out
 }
 
-// Body returns where the body of message id is stored. It decodes the
-// item's own block again (the store keeps the snapshot bytes for this) and
+// Body returns where the body of message id is stored. It decodes the block
+// that Load chose again (the store keeps the snapshot bytes for this) and
 // returns BodyUnparsed when the message has no block keyed by its ID.
 func (s *Store) Body(id string) (BodyRef, error) {
 	v, err := strconv.ParseUint(id, 16, 64)
